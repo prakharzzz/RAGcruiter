@@ -24,6 +24,15 @@ class Settings(BaseSettings):
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct"
 
     upload_dir: str = "uploads"
+    max_upload_size_bytes: int = 5 * 1024 * 1024  # 5 MB
+
+    @field_validator("max_upload_size_bytes")
+    @classmethod
+    def validate_max_upload_size(cls, value: int) -> int:
+        """Ensure configured maximum upload size is positive."""
+        if value <= 0:
+            raise ValueError("max_upload_size_bytes must be greater than zero.")
+        return value
 
     @field_validator("log_level")
     @classmethod

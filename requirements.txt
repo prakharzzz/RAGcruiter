@@ -3,6 +3,9 @@ uvicorn[standard]
 pydantic
 pydantic-settings
 python-dotenv
+python-multipart
+PyMuPDF
+python-docx
 openai
 pytest
 httpx
