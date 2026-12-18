@@ -8,6 +8,8 @@ uploads/resumes/*
 !uploads/resumes/.gitkeep
 uploads/job_descriptions/*
 !uploads/job_descriptions/.gitkeep
+uploads/anonymized/*
+!uploads/anonymized/.gitkeep
 
 # Python
 __pycache__/

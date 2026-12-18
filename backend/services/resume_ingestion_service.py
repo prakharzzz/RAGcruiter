@@ -16,6 +16,10 @@ from backend.core.exceptions import AppException
 from backend.core.logging import get_logger
 from backend.models.pii import PIIAnonymizationResult
 from backend.models.resume import ResumeUploadResponse
+from backend.services.anonymized_storage_service import (
+    delete_anonymized_resume,
+    save_anonymized_resume,
+)
 from backend.services.pii_anonymization_service import process_resume_pii
 
 logger = get_logger(__name__)
@@ -209,8 +213,28 @@ async def ingest_resume_with_pii(
             )
 
         pii_result = process_resume_pii(extracted_text, settings=settings)
+        save_anonymized_resume(
+            resume_id=resume_id,
+            pii_result=pii_result,
+            settings=settings,
+        )
     except Exception:
-        target_path.unlink(missing_ok=True)
+        try:
+            target_path.unlink(missing_ok=True)
+        except Exception as cleanup_exc:
+            logger.error(
+                "Failed to clean up raw upload for resume_id=%s: %s",
+                resume_id,
+                type(cleanup_exc).__name__,
+            )
+        try:
+            delete_anonymized_resume(resume_id=resume_id, settings=settings)
+        except Exception as cleanup_exc:
+            logger.error(
+                "Failed to clean up anonymized artifact for resume_id=%s: %s",
+                resume_id,
+                type(cleanup_exc).__name__,
+            )
         raise
     finally:
         await file.close()
