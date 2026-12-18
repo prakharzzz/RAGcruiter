@@ -6,6 +6,9 @@ python-dotenv
 python-multipart
 PyMuPDF
 python-docx
+presidio-analyzer
+presidio-anonymizer
+spacy
 openai
 pytest
 httpx

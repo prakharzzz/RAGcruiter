@@ -14,7 +14,9 @@ import pymupdf
 from backend.core.config import Settings
 from backend.core.exceptions import AppException
 from backend.core.logging import get_logger
+from backend.models.pii import PIIAnonymizationResult
 from backend.models.resume import ResumeUploadResponse
+from backend.services.pii_anonymization_service import process_resume_pii
 
 logger = get_logger(__name__)
 
@@ -173,8 +175,10 @@ async def _write_upload_with_limit(
     return total_bytes
 
 
-async def ingest_resume(file: UploadFile, settings: Settings) -> ResumeUploadResponse:
-    """Validate, store with UUID filename, and extract text from an uploaded resume."""
+async def ingest_resume_with_pii(
+    file: UploadFile, settings: Settings
+) -> tuple[ResumeUploadResponse, PIIAnonymizationResult]:
+    """Validate, store with UUID filename, extract text, and anonymize PII internally."""
     extension = _validate_extension(file.filename)
     file_type = _SUPPORTED_EXTENSIONS[extension]
 
@@ -203,6 +207,8 @@ async def ingest_resume(file: UploadFile, settings: Settings) -> ResumeUploadRes
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 code="empty_document",
             )
+
+        pii_result = process_resume_pii(extracted_text, settings=settings)
     except Exception:
         target_path.unlink(missing_ok=True)
         raise
@@ -210,14 +216,16 @@ async def ingest_resume(file: UploadFile, settings: Settings) -> ResumeUploadRes
         await file.close()
 
     logger.info(
-        "Ingested resume_id=%s file_type=%s size_bytes=%d character_count=%d",
+        "Ingested resume_id=%s file_type=%s size_bytes=%d character_count=%d pii_status=%s pii_detections=%d",
         resume_id,
         file_type,
         size_bytes,
         len(extracted_text),
+        pii_result.status,
+        pii_result.detection_count,
     )
 
-    return ResumeUploadResponse(
+    response = ResumeUploadResponse(
         success=True,
         message="Resume uploaded and processed successfully.",
         resume_id=resume_id,
@@ -225,3 +233,10 @@ async def ingest_resume(file: UploadFile, settings: Settings) -> ResumeUploadRes
         size_bytes=size_bytes,
         character_count=len(extracted_text),
     )
+    return response, pii_result
+
+
+async def ingest_resume(file: UploadFile, settings: Settings) -> ResumeUploadResponse:
+    """Validate, store, extract, and anonymize an uploaded resume, returning safe metadata."""
+    response, _ = await ingest_resume_with_pii(file=file, settings=settings)
+    return response
