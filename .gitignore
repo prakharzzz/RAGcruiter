@@ -10,6 +10,8 @@ uploads/job_descriptions/*
 !uploads/job_descriptions/.gitkeep
 uploads/anonymized/*
 !uploads/anonymized/.gitkeep
+uploads/chroma/*
+!uploads/chroma/.gitkeep
 
 # Python
 __pycache__/

@@ -9,6 +9,7 @@ python-docx
 presidio-analyzer
 presidio-anonymizer
 spacy
+chromadb
 openai
 pytest
 httpx

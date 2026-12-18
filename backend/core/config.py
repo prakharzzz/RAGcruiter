@@ -1,7 +1,7 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -48,6 +48,17 @@ class Settings(BaseSettings):
         "ORGANIZATION",
     ]
 
+    # Hosted Embeddings & ChromaDB Vector Store
+    embedding_provider: str = "jina"
+    jina_api_key: str | None = None
+    jina_embedding_model: str = "jina-embeddings-v3"
+    embedding_dimensions: int = 1024
+    embedding_timeout_seconds: float = 20.0
+    chunk_size_chars: int = 1200
+    chunk_overlap_chars: int = 180
+    chroma_persist_dir: str = "uploads/chroma"
+    chroma_collection_name: str = "ragcruiter_documents"
+
     @field_validator("max_upload_size_bytes")
     @classmethod
     def validate_max_upload_size(cls, value: int) -> int:
@@ -74,6 +85,47 @@ class Settings(BaseSettings):
                 f"Invalid log_level '{value}'. Expected one of {sorted(VALID_LOG_LEVELS)}."
             )
         return normalized
+
+    @field_validator("embedding_dimensions")
+    @classmethod
+    def validate_embedding_dimensions(cls, value: int) -> int:
+        """Ensure embedding dimensions are positive."""
+        if value <= 0:
+            raise ValueError("embedding_dimensions must be greater than zero.")
+        return value
+
+    @field_validator("embedding_timeout_seconds")
+    @classmethod
+    def validate_embedding_timeout(cls, value: float) -> float:
+        """Ensure embedding API timeout is positive."""
+        if value <= 0:
+            raise ValueError("embedding_timeout_seconds must be greater than zero.")
+        return value
+
+    @field_validator("chunk_size_chars")
+    @classmethod
+    def validate_chunk_size(cls, value: int) -> int:
+        """Ensure chunk size is positive."""
+        if value <= 0:
+            raise ValueError("chunk_size_chars must be greater than zero.")
+        return value
+
+    @field_validator("chunk_overlap_chars")
+    @classmethod
+    def validate_chunk_overlap(cls, value: int) -> int:
+        """Ensure chunk overlap is non-negative."""
+        if value < 0:
+            raise ValueError("chunk_overlap_chars must be zero or greater.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_chunk_overlap_lt_size(self) -> "Settings":
+        """Ensure chunk overlap is strictly smaller than chunk size."""
+        if self.chunk_overlap_chars >= self.chunk_size_chars:
+            raise ValueError(
+                "chunk_overlap_chars must be strictly less than chunk_size_chars."
+            )
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",
