@@ -47,6 +47,8 @@ class Settings(BaseSettings):
         "NRP",
         "ORGANIZATION",
     ]
+    pii_anonymize_employers_and_institutions: bool = True
+    pii_anonymize_locations: bool = True
 
     # Hosted Embeddings & ChromaDB Vector Store
     embedding_provider: str = "jina"

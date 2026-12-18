@@ -1,9 +1,12 @@
 """End-to-end tests for anonymized RAG indexing, retrieval, privacy, and re-indexing."""
 
+import json
 from pathlib import Path
 import uuid
 
 from fastapi.testclient import TestClient
+import httpx
+from openai import OpenAIError
 import pymupdf
 import pytest
 
@@ -11,7 +14,7 @@ from backend.core.config import Settings
 from backend.core.exceptions import AppException
 from backend.main import create_app
 from backend.models.pii import PIIAnonymizationResult
-from backend.rag.embeddings import FakeEmbeddingProvider
+from backend.rag.embeddings import FakeEmbeddingProvider, JinaEmbeddingProvider
 from backend.rag.indexing_service import index_anonymized_resume, index_job_description
 from backend.rag.retrieval_service import (
     search_resumes_for_job_description,
@@ -19,6 +22,7 @@ from backend.rag.retrieval_service import (
 )
 from backend.rag.vector_store import ChromaVectorStore
 from backend.services.anonymized_storage_service import save_anonymized_resume
+from backend.services.resume_extraction_service import extract_structured_resume_by_id
 
 
 class _SpyEmbeddingProvider(FakeEmbeddingProvider):
@@ -341,3 +345,162 @@ def test_search_similar_chunks_rejects_invalid_inputs_before_provider(
     assert exc_info.value.status_code == 400
     assert exc_info.value.code == expected_code
     assert spy.query_calls == 0
+
+
+def test_jina_embedding_provider_boundary_receives_only_anonymized_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Outbound Jina HTTP payload contains anonymized text only; errors never leak PII."""
+    settings = _settings_for(
+        tmp_path,
+        jina_api_key="jina_boundary_secret",
+        embedding_dimensions=8,
+    )
+    client = TestClient(create_app(app_settings=settings))
+
+    raw_pii = ("Rohan Verma", "rohan.verma@example.com", "98765-43210", "Bengaluru")
+    pdf_bytes = _make_pdf_bytes(
+        "Rohan Verma\nEmail: rohan.verma@example.com\nPhone: +91 98765-43210\n"
+        "Location: Bengaluru\n\nSkills:\nPython, FastAPI, PostgreSQL"
+    )
+    upload_res = client.post(
+        "/api/v1/resumes/upload",
+        files={"file": ("synthetic.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload_res.status_code == 201
+    resume_id = upload_res.json()["resume_id"]
+
+    outbound_payloads: list[dict[str, object]] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        outbound_payloads.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"index": i, "embedding": [0.1] * 8}
+                    for i in range(len(body["input"]))
+                ]
+            },
+        )
+
+    jina_provider = JinaEmbeddingProvider(
+        settings=settings, transport=httpx.MockTransport(ok_handler)
+    )
+    store = ChromaVectorStore(settings=settings)
+    index_anonymized_resume(
+        resume_id=resume_id,
+        settings=settings,
+        embedding_provider=jina_provider,
+        vector_store=store,
+    )
+
+    assert len(outbound_payloads) == 1
+    sent_text = "\n".join(outbound_payloads[0]["input"])  # type: ignore[arg-type]
+    for secret in raw_pii:
+        assert secret not in sent_text
+    assert "Python, FastAPI, PostgreSQL" in sent_text
+
+    # Provider error must not leak raw or anonymized text into logs or exception message
+    failing_provider = JinaEmbeddingProvider(
+        settings=settings,
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(500, json={"error": "upstream failure"})
+        ),
+    )
+    with pytest.raises(AppException) as exc_info:
+        index_anonymized_resume(
+            resume_id=resume_id,
+            settings=settings,
+            embedding_provider=failing_provider,
+            vector_store=store,
+        )
+
+    logs = capsys.readouterr().out
+    for secret in raw_pii + ("Python, FastAPI, PostgreSQL",):
+        assert secret not in exc_info.value.message
+        assert secret not in logs
+
+
+def test_llm_extraction_provider_boundary_receives_only_anonymized_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Outbound LLM extraction messages contain anonymized text only; errors stay sanitized."""
+    settings = _settings_for(tmp_path, groq_api_key="groq_boundary_secret")
+    client = TestClient(create_app(app_settings=settings))
+
+    raw_pii = ("Rohan Verma", "rohan.verma@example.com", "98765-43210", "Bengaluru")
+    pdf_bytes = _make_pdf_bytes(
+        "Rohan Verma\nEmail: rohan.verma@example.com\nPhone: +91 98765-43210\n"
+        "Location: Bengaluru\n\nSkills:\nPython, FastAPI, PostgreSQL"
+    )
+    upload_res = client.post(
+        "/api/v1/resumes/upload",
+        files={"file": ("synthetic.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload_res.status_code == 201
+    resume_id = upload_res.json()["resume_id"]
+
+    captured_messages: list[list[dict[str, str]]] = []
+
+    class _FakeCompletions:
+        def create(self, **kwargs: object) -> object:
+            messages = kwargs["messages"]
+            captured_messages.append(messages)  # type: ignore[arg-type]
+
+            class _Msg:
+                content = json.dumps({"skills": ["Python", "FastAPI", "PostgreSQL"]})
+
+            class _Choice:
+                message = _Msg()
+
+            class _Resp:
+                choices = [_Choice()]
+
+            return _Resp()
+
+    class _FakeChat:
+        completions = _FakeCompletions()
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs: object) -> None:
+            self.chat = _FakeChat()
+
+    monkeypatch.setattr(
+        "backend.services.resume_extraction_service.OpenAI", _FakeOpenAI
+    )
+
+    resume = extract_structured_resume_by_id(resume_id=resume_id, settings=settings)
+    assert resume.skills == ["Python", "FastAPI", "PostgreSQL"]
+    assert len(captured_messages) == 1
+    user_prompt = captured_messages[0][1]["content"]
+    for secret in raw_pii:
+        assert secret not in user_prompt
+    assert "Python, FastAPI, PostgreSQL" in user_prompt
+
+    # Provider error must not leak resume content in logs or exception messages
+    class _FailingCompletions:
+        def create(self, **kwargs: object) -> object:
+            raise OpenAIError("Upstream error")
+
+    class _FailingChat:
+        completions = _FailingCompletions()
+
+    class _FailingOpenAI:
+        def __init__(self, **kwargs: object) -> None:
+            self.chat = _FailingChat()
+
+    monkeypatch.setattr(
+        "backend.services.resume_extraction_service.OpenAI", _FailingOpenAI
+    )
+    with pytest.raises(AppException) as exc_info:
+        extract_structured_resume_by_id(resume_id=resume_id, settings=settings)
+
+    logs = capsys.readouterr().out
+    for secret in raw_pii + ("Python, FastAPI, PostgreSQL",):
+        assert secret not in exc_info.value.message
+        assert secret not in logs
+      

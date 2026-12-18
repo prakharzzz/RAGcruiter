@@ -25,6 +25,33 @@ _SENSITIVE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
         "[REDACTED_EMAIL]",
     ),
+    # Indian mobile numbers with +91/91 prefix or explicit phone/mobile context
+    (
+        re.compile(
+            r"(?<!\d)(?:\(\+91\)|\+91|91)[\s\-]?[6-9]\d{4}[\s\-]?\d{5}(?!\d)"
+        ),
+        "[REDACTED_PHONE]",
+    ),
+    (
+        re.compile(
+            r"((?:phone|mobile|mob|tel|contact)\s*[=:]\s*)[6-9]\d{4}[\s\-]?\d{5}(?!\d)",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_PHONE]",
+    ),
+    # Indian PAN numbers
+    (
+        re.compile(r"(?<![A-Za-z0-9])[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z](?![A-Za-z0-9])"),
+        "[REDACTED_PAN]",
+    ),
+    # Indian Aadhaar numbers when accompanied by Aadhaar/UID context
+    (
+        re.compile(
+            r"((?:aadhaar|aadhar|uid|uidai)\s*[=:\s]\s*)[2-9]\d{3}(?:[\s\-]?\d{4}){2}(?!\d)",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_AADHAAR]",
+    ),
 )
 
 
@@ -32,20 +59,16 @@ class SensitiveDataFilter(logging.Filter):
     """Logging filter that redacts secrets and candidate PII from log messages."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Sanitize record message and arguments before formatting."""
-        if isinstance(record.msg, str):
-            record.msg = self._redact(record.msg)
+        """Sanitize formatted log message and arguments before emission."""
         if record.args:
-            if isinstance(record.args, dict):
-                record.args = {
-                    k: self._redact(v) if isinstance(v, str) else v
-                    for k, v in record.args.items()
-                }
-            elif isinstance(record.args, tuple):
-                record.args = tuple(
-                    self._redact(arg) if isinstance(arg, str) else arg
-                    for arg in record.args
-                )
+            try:
+                formatted = record.getMessage()
+            except (TypeError, ValueError):
+                formatted = str(record.msg)
+            record.msg = self._redact(formatted)
+            record.args = None
+        elif isinstance(record.msg, str):
+            record.msg = self._redact(record.msg)
         return True
 
     @staticmethod
