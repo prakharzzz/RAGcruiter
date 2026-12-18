@@ -13,11 +13,11 @@ router = APIRouter()
     "/upload",
     response_model=ResumeUploadResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Upload and extract text from a resume (PDF or DOCX)",
+    summary="Upload and process a resume (PDF or DOCX)",
 )
 async def upload_resume(
     file: UploadFile = File(...),
     settings: Settings = Depends(get_settings),
 ) -> ResumeUploadResponse:
-    """Accept a PDF or DOCX resume, validate and store it, and return extracted text."""
+    """Accept a PDF or DOCX resume, validate and process it, and return safe metadata."""
     return await ingest_resume(file=file, settings=settings)

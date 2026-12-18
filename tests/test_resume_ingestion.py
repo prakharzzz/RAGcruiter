@@ -12,6 +12,10 @@ import pytest
 
 from backend.core.config import Settings
 from backend.main import create_app
+from backend.services.resume_ingestion_service import (
+    extract_text_from_docx,
+    extract_text_from_pdf,
+)
 
 
 def _make_pdf_bytes(text: str | None) -> bytes:
@@ -50,9 +54,13 @@ def _make_test_client(tmp_path: Path, max_upload_size_bytes: int = 5 * 1024 * 10
 
 
 def test_valid_pdf_upload_and_extraction(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """Valid PDF is stored with UUID filename and its text is extracted."""
+    """Valid PDF returns 201 with safe metadata, extracts internally, and hides PII."""
     client = _make_test_client(tmp_path)
-    pdf_bytes = _make_pdf_bytes("Jane Candidate\nSenior Python Engineer\nFastAPI")
+    synthetic_text = (
+        "Jane Candidate\njane.candidate@example.com\n+1-555-0199\n"
+        "Senior Python Engineer\nFastAPI"
+    )
+    pdf_bytes = _make_pdf_bytes(synthetic_text)
 
     response = client.post(
         "/api/v1/resumes/upload",
@@ -62,28 +70,35 @@ def test_valid_pdf_upload_and_extraction(tmp_path: Path, caplog: pytest.LogCaptu
     assert response.status_code == 201
     body = response.json()
     assert body["success"] is True
+    assert body["message"] == "Resume uploaded and processed successfully."
     assert body["file_type"] == "pdf"
     assert body["size_bytes"] == len(pdf_bytes)
-    assert "Senior Python Engineer" in body["extracted_text"]
-    assert body["character_count"] == len(body["extracted_text"])
+    assert body["character_count"] > 0
+
+    # Sensitive text and internal storage filename must not be exposed
+    assert "extracted_text" not in body
+    assert "stored_filename" not in body
+    for pii in ("Jane Candidate", "jane.candidate@example.com", "+1-555-0199", "Senior Python Engineer"):
+        assert pii not in response.text
+        assert pii not in caplog.text
 
     # Storage uses a UUID-based filename, never the original filename
     uuid.UUID(body["resume_id"])
-    assert body["stored_filename"] == f"{body['resume_id']}.pdf"
-    stored_path = tmp_path / "resumes" / body["stored_filename"]
+    stored_path = tmp_path / "resumes" / f"{body['resume_id']}.pdf"
     assert stored_path.is_file()
     assert not (tmp_path / "resumes" / "candidate_resume.pdf").exists()
 
-    # Extracted resume text must never appear in logs
-    assert "Senior Python Engineer" not in caplog.text
-    assert "Jane Candidate" not in caplog.text
+    # Internal PDF extraction still works and matches reported character_count
+    extracted = extract_text_from_pdf(stored_path)
+    assert "Senior Python Engineer" in extracted
+    assert body["character_count"] == len(extracted)
 
 
-def test_valid_docx_upload_and_extraction(tmp_path: Path) -> None:
-    """Valid DOCX is stored with UUID filename and paragraph + table text is extracted."""
+def test_valid_docx_upload_and_extraction(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Valid DOCX returns 201 with safe metadata, extracts internally, and hides PII."""
     client = _make_test_client(tmp_path)
     docx_bytes = _make_docx_bytes(
-        paragraphs=["Alex Applicant", "Backend Developer"],
+        paragraphs=["Alex Applicant", "alex.applicant@example.com", "555-0142", "Backend Developer"],
         table_row=["Python", "FastAPI", "PostgreSQL"],
     )
 
@@ -101,10 +116,25 @@ def test_valid_docx_upload_and_extraction(tmp_path: Path) -> None:
     assert response.status_code == 201
     body = response.json()
     assert body["success"] is True
+    assert body["message"] == "Resume uploaded and processed successfully."
     assert body["file_type"] == "docx"
-    assert "Backend Developer" in body["extracted_text"]
-    assert "FastAPI" in body["extracted_text"]
-    assert (tmp_path / "resumes" / body["stored_filename"]).is_file()
+    assert body["size_bytes"] == len(docx_bytes)
+    assert body["character_count"] > 0
+
+    assert "extracted_text" not in body
+    assert "stored_filename" not in body
+    for pii in ("Alex Applicant", "alex.applicant@example.com", "555-0142", "Backend Developer"):
+        assert pii not in response.text
+        assert pii not in caplog.text
+
+    stored_path = tmp_path / "resumes" / f"{body['resume_id']}.docx"
+    assert stored_path.is_file()
+
+    # Internal DOCX extraction still works and matches reported character_count
+    extracted = extract_text_from_docx(stored_path)
+    assert "Backend Developer" in extracted
+    assert "FastAPI" in extracted
+    assert body["character_count"] == len(extracted)
 
 
 def test_unsupported_extension_rejected(tmp_path: Path) -> None:

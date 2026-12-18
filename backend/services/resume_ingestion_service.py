@@ -219,10 +219,9 @@ async def ingest_resume(file: UploadFile, settings: Settings) -> ResumeUploadRes
 
     return ResumeUploadResponse(
         success=True,
+        message="Resume uploaded and processed successfully.",
         resume_id=resume_id,
-        stored_filename=stored_filename,
         file_type=file_type,  # type: ignore[arg-type]
         size_bytes=size_bytes,
         character_count=len(extracted_text),
-        extracted_text=extracted_text,
     )

@@ -5,13 +5,14 @@ from pydantic import BaseModel, Field
 
 
 class ResumeUploadResponse(BaseModel):
-    """Response returned after a resume is validated, stored, and parsed."""
+    """Response returned after a resume is validated, stored, and processed."""
 
     success: bool = True
-    resume_id: str = Field(..., description="Generated UUID identifier for the resume.")
-    stored_filename: str = Field(
-        ..., description="UUID-based filename stored on disk."
+    message: str = Field(
+        default="Resume uploaded and processed successfully.",
+        description="Human-readable ingestion status message.",
     )
+    resume_id: str = Field(..., description="Generated UUID identifier for the resume.")
     file_type: Literal["pdf", "docx"] = Field(
         ..., description="Validated document format."
     )
@@ -19,4 +20,3 @@ class ResumeUploadResponse(BaseModel):
     character_count: int = Field(
         ..., ge=1, description="Length of extracted usable text in characters."
     )
-    extracted_text: str = Field(..., description="Plain text extracted from document.")
