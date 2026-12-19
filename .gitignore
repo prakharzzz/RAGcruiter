@@ -16,6 +16,8 @@ uploads/bm25/*
 !uploads/bm25/.gitkeep
 uploads/processed_jds/*
 !uploads/processed_jds/.gitkeep
+uploads/processed_resumes/*
+!uploads/processed_resumes/.gitkeep
 
 # Python
 __pycache__/

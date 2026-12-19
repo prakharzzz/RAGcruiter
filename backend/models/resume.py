@@ -1,7 +1,7 @@
 """Pydantic schemas for resume ingestion and structured resume extraction."""
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ResumeUploadResponse(BaseModel):
@@ -30,6 +30,8 @@ def _coerce_none_to_list(value: Any) -> Any:
 class Education(BaseModel):
     """Structured educational background entry."""
 
+    model_config = ConfigDict(extra="forbid")
+
     institution: str | None = None
     degree: str | None = None
     field_of_study: str | None = None
@@ -40,6 +42,8 @@ class Education(BaseModel):
 
 class WorkExperience(BaseModel):
     """Structured professional experience entry."""
+
+    model_config = ConfigDict(extra="forbid")
 
     company: str | None = None
     job_title: str | None = None
@@ -58,6 +62,8 @@ class WorkExperience(BaseModel):
 class Project(BaseModel):
     """Structured project entry."""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     description: str | None = None
     technologies: list[str] = Field(default_factory=list)
@@ -73,6 +79,8 @@ class Project(BaseModel):
 class Certification(BaseModel):
     """Structured certification entry."""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     issuing_organization: str | None = None
     issue_date: str | None = None
@@ -80,6 +88,8 @@ class Certification(BaseModel):
 
 class Resume(BaseModel):
     """Structured resume representation extracted from anonymized resume text."""
+
+    model_config = ConfigDict(extra="forbid")
 
     resume_id: str | None = None
     full_name: str | None = None
@@ -93,6 +103,14 @@ class Resume(BaseModel):
     projects: list[Project] = Field(default_factory=list)
     certifications: list[Certification] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=list)
+
+    @field_validator("total_experience_years", mode="before")
+    @classmethod
+    def reject_boolean_experience_years(cls, value: Any) -> Any:
+        """Reject boolean values so True/False are not coerced to 1.0/0.0."""
+        if isinstance(value, bool):
+            raise ValueError("total_experience_years must be a number, not a boolean.")
+        return value
 
     @field_validator(
         "skills",

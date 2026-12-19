@@ -1,8 +1,11 @@
 """Structured resume extraction service operating exclusively on anonymized text."""
 
+from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import re
-from typing import Protocol
+import threading
+from typing import Iterator, Protocol
 
 from fastapi import status
 from openai import OpenAI, OpenAIError
@@ -12,12 +15,59 @@ from backend.core.config import Settings, get_settings
 from backend.core.exceptions import AppException
 from backend.core.logging import get_logger
 from backend.models.resume import Resume
-from backend.services.anonymized_storage_service import get_anonymized_resume
+from backend.services.anonymized_storage_service import (
+    get_anonymized_resume,
+    validate_resume_id,
+)
+from backend.services.resume_storage_service import (
+    get_structured_resume,
+    save_structured_resume,
+)
 
 logger = get_logger(__name__)
 
 _GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+
+
+@dataclass
+class _RefCountedLock:
+    """Reference-counted per-resume lock entry for bounded registry lifecycle."""
+
+    lock: threading.Lock
+    ref_count: int = 0
+
+
+_RESUME_EXTRACT_LOCKS_GUARD = threading.Lock()
+_RESUME_EXTRACT_LOCKS: dict[str, _RefCountedLock] = {}
+
+
+@contextmanager
+def _resume_extract_lock(resume_id: str) -> Iterator[None]:
+    """Acquire a per-resume extraction lock in the current worker process and clean up when idle.
+
+    Note: Process-local locking guarantees thread-level serialization for a single worker;
+    multi-worker deployments require distributed or database locking.
+    """
+    validated_id = validate_resume_id(resume_id)
+    with _RESUME_EXTRACT_LOCKS_GUARD:
+        entry = _RESUME_EXTRACT_LOCKS.get(validated_id)
+        if entry is None:
+            entry = _RefCountedLock(lock=threading.Lock(), ref_count=0)
+            _RESUME_EXTRACT_LOCKS[validated_id] = entry
+        entry.ref_count += 1
+
+    acquired = False
+    try:
+        acquired = entry.lock.acquire()
+        yield
+    finally:
+        if acquired:
+            entry.lock.release()
+        with _RESUME_EXTRACT_LOCKS_GUARD:
+            entry.ref_count -= 1
+            if entry.ref_count == 0 and _RESUME_EXTRACT_LOCKS.get(validated_id) is entry:
+                del _RESUME_EXTRACT_LOCKS[validated_id]
 
 _EXTRACTION_SYSTEM_PROMPT = (
     "You are a structured resume parser. Extract resume information from the "
@@ -234,11 +284,34 @@ def extract_structured_resume_by_id(
     settings: Settings | None = None,
     provider: ResumeExtractionProvider | None = None,
 ) -> Resume:
-    """Load an anonymized resume artifact by UUID and extract structured Resume data."""
-    artifact = get_anonymized_resume(resume_id=resume_id, settings=settings)
-    return extract_structured_resume(
-        anonymized_text=artifact.anonymized_text,
-        resume_id=resume_id,
-        settings=settings,
-        provider=provider,
-    )
+    """Return cached structured Resume or extract from anonymized artifact and persist.
+
+    Serializes concurrent requests for the same resume_id with a per-resume lock
+    (single-worker process-local). Corrupt cached artifacts fail loudly rather than
+    silently triggering a new LLM call.
+    """
+    active_settings = settings or get_settings()
+    validated_id = validate_resume_id(resume_id)
+
+    with _resume_extract_lock(validated_id):
+        try:
+            cached = get_structured_resume(validated_id, settings=active_settings)
+            logger.info("Structured resume cache hit: resume_id=%s", validated_id)
+            return cached
+        except AppException as exc:
+            if exc.code != "processed_resume_not_found":
+                raise
+
+        artifact = get_anonymized_resume(resume_id=validated_id, settings=active_settings)
+        extracted = extract_structured_resume(
+            anonymized_text=artifact.anonymized_text,
+            resume_id=validated_id,
+            settings=active_settings,
+            provider=provider,
+        )
+        return save_structured_resume(
+            validated_id,
+            extracted,
+            settings=active_settings,
+            overwrite=False,
+        )

@@ -23,6 +23,7 @@ from backend.rag.retrieval_service import (
 from backend.rag.vector_store import ChromaVectorStore
 from backend.services.anonymized_storage_service import save_anonymized_resume
 from backend.services.resume_extraction_service import extract_structured_resume_by_id
+from backend.services.resume_storage_service import delete_structured_resume
 
 
 class _SpyEmbeddingProvider(FakeEmbeddingProvider):
@@ -493,6 +494,9 @@ def test_llm_extraction_provider_boundary_receives_only_anonymized_text(
     class _FailingOpenAI:
         def __init__(self, **kwargs: object) -> None:
             self.chat = _FailingChat()
+
+    # Clear cached structured artifact so the second call exercises the failing provider path.
+    delete_structured_resume(resume_id=resume_id, settings=settings)
 
     monkeypatch.setattr(
         "backend.services.resume_extraction_service.OpenAI", _FailingOpenAI
