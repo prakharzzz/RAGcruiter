@@ -19,11 +19,28 @@ from backend.rag.vector_store import ChromaVectorStore
 logger = get_logger(__name__)
 
 
+def _normalize_document_filters(
+    document_id: str | None,
+    document_ids: list[str] | None,
+) -> list[str] | None:
+    """Validate single vs multi-ID filters and return deduplicated IDs preserving order."""
+    if document_id is not None and document_ids is not None:
+        raise AppException(
+            message="Specify either document_id or document_ids, not both.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="conflicting_document_filters",
+        )
+    if document_ids is None:
+        return None
+    return list(dict.fromkeys(document_ids))
+
+
 def search_similar_chunks(
     query_text: str,
     top_k: int = 5,
     document_type: DocumentType | None = None,
     document_id: str | None = None,
+    document_ids: list[str] | None = None,
     section: str | None = None,
     settings: Settings | None = None,
     embedding_provider: EmbeddingProvider | None = None,
@@ -42,19 +59,32 @@ def search_similar_chunks(
             status_code=status.HTTP_400_BAD_REQUEST,
             code="invalid_top_k",
         )
+    unique_doc_ids = _normalize_document_filters(document_id, document_ids)
+    if unique_doc_ids is not None and not unique_doc_ids:
+        return []
 
     resolved_settings = settings or get_settings()
     provider = embedding_provider or get_embedding_provider(resolved_settings)
     store = vector_store or ChromaVectorStore(settings=resolved_settings)
 
     query_vector = provider.embed_query(query_text)
-    results = store.query(
-        query_embedding=query_vector,
-        top_k=top_k,
-        document_type=document_type,
-        document_id=document_id,
-        section=section,
-    )
+    if unique_doc_ids is not None and len(unique_doc_ids) == 1:
+        results = store.query(
+            query_embedding=query_vector,
+            top_k=top_k,
+            document_type=document_type,
+            document_id=unique_doc_ids[0],
+            section=section,
+        )
+    else:
+        results = store.query(
+            query_embedding=query_vector,
+            top_k=top_k,
+            document_type=document_type,
+            document_id=document_id,
+            document_ids=unique_doc_ids,
+            section=section,
+        )
 
     logger.info(
         "Semantic search completed: document_type=%s results=%d",
@@ -87,6 +117,8 @@ def search_resumes_for_job_description(
 def hybrid_search_resumes(
     query_text: str,
     top_k: int = 5,
+    document_id: str | None = None,
+    document_ids: list[str] | None = None,
     section: str | None = None,
     settings: Settings | None = None,
     embedding_provider: EmbeddingProvider | None = None,
@@ -106,18 +138,38 @@ def hybrid_search_resumes(
             status_code=status.HTTP_400_BAD_REQUEST,
             code="invalid_top_k",
         )
+    unique_doc_ids = _normalize_document_filters(document_id, document_ids)
+    if unique_doc_ids is not None and not unique_doc_ids:
+        return []
 
     resolved_settings = settings or get_settings()
     pool_size = max(top_k, resolved_settings.hybrid_candidate_pool_size)
+    if unique_doc_ids is not None:
+        max_pool = resolved_settings.hybrid_selection_max_pool_size
+        desired_pool = max(pool_size, len(unique_doc_ids) * 3)
+        pool_size = min(desired_pool, max_pool)
 
     provider = embedding_provider or get_embedding_provider(resolved_settings)
     v_store = vector_store or ChromaVectorStore(settings=resolved_settings)
     b_store = bm25_store or BM25Store(settings=resolved_settings)
 
+    single_doc_id = (
+        unique_doc_ids[0]
+        if unique_doc_ids is not None and len(unique_doc_ids) == 1
+        else document_id
+    )
+    multi_doc_ids = (
+        unique_doc_ids
+        if unique_doc_ids is not None and len(unique_doc_ids) > 1
+        else None
+    )
+
     semantic_results = search_similar_chunks(
         query_text=query_text,
         top_k=pool_size,
         document_type="resume",
+        document_id=single_doc_id,
+        document_ids=multi_doc_ids,
         section=section,
         settings=resolved_settings,
         embedding_provider=provider,
@@ -127,6 +179,8 @@ def hybrid_search_resumes(
         query_text=query_text,
         top_k=pool_size,
         document_type="resume",
+        document_id=single_doc_id,
+        document_ids=multi_doc_ids,
         section=section,
     )
 

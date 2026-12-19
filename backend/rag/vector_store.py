@@ -18,14 +18,28 @@ logger = get_logger(__name__)
 def _build_where_filter(
     document_type: DocumentType | None = None,
     document_id: str | None = None,
+    document_ids: list[str] | None = None,
     section: str | None = None,
 ) -> dict[str, Any] | None:
     """Build a ChromaDB metadata filter dictionary."""
+    if document_id is not None and document_ids is not None:
+        raise AppException(
+            message="Specify either document_id or document_ids, not both.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="conflicting_document_filters",
+        )
+
     clauses: list[dict[str, Any]] = []
     if document_type is not None:
         clauses.append({"document_type": {"$eq": document_type}})
     if document_id is not None:
         clauses.append({"document_id": {"$eq": document_id}})
+    elif document_ids is not None:
+        unique_ids = list(dict.fromkeys(document_ids))
+        if len(unique_ids) == 1:
+            clauses.append({"document_id": {"$eq": unique_ids[0]}})
+        elif len(unique_ids) > 1:
+            clauses.append({"document_id": {"$in": unique_ids}})
     if section is not None:
         clauses.append({"section": {"$eq": section}})
 
@@ -142,6 +156,7 @@ class ChromaVectorStore:
         top_k: int = 5,
         document_type: DocumentType | None = None,
         document_id: str | None = None,
+        document_ids: list[str] | None = None,
         section: str | None = None,
     ) -> list[VectorSearchResult]:
         """Query similar chunks using an explicit query embedding and metadata filters."""
@@ -151,6 +166,17 @@ class ChromaVectorStore:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 code="invalid_top_k",
             )
+        if document_id is not None and document_ids is not None:
+            raise AppException(
+                message="Specify either document_id or document_ids, not both.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="conflicting_document_filters",
+            )
+        unique_doc_ids = (
+            list(dict.fromkeys(document_ids)) if document_ids is not None else None
+        )
+        if unique_doc_ids is not None and not unique_doc_ids:
+            return []
 
         validated_query = validate_embedding_vectors(
             [query_embedding],
@@ -165,6 +191,7 @@ class ChromaVectorStore:
         where = _build_where_filter(
             document_type=document_type,
             document_id=document_id,
+            document_ids=unique_doc_ids,
             section=section,
         )
         n_results = min(top_k, total_count)

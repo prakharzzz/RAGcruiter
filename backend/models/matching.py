@@ -1,8 +1,8 @@
 """Pydantic schemas for deterministic, explainable Resume-JD matching scores."""
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DimensionName = Literal[
     "required_skills",
@@ -163,5 +163,78 @@ class CandidateMatchScore(BaseModel):
         default=(
             "Deterministic job-match score intended for human decision support only; "
             "it is not a probability of hiring or interview success."
+        )
+    )
+
+
+ResumeSection = Literal[
+    "general",
+    "summary",
+    "skills",
+    "experience",
+    "projects",
+    "education",
+    "certifications",
+    "languages",
+]
+
+
+class MatchJobDescriptionRequest(BaseModel):
+    """Request payload for matching anonymized resumes against an extracted JD."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    top_k: int = Field(default=10, ge=1, le=100, strict=True)
+    section: ResumeSection | None = None
+    resume_ids: list[str] | None = Field(default=None, max_length=100)
+
+    @field_validator("top_k", mode="before")
+    @classmethod
+    def reject_boolean_top_k(cls, value: Any) -> Any:
+        """Reject boolean values so True/False are not coerced to 1/0."""
+        if isinstance(value, bool):
+            raise ValueError("top_k must be an integer, not a boolean.")
+        return value
+
+    @field_validator("section", mode="before")
+    @classmethod
+    def normalize_section(cls, value: Any) -> Any:
+        """Normalize case and whitespace for optional resume section filters."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if not normalized:
+                raise ValueError("section cannot be empty or whitespace-only.")
+            return normalized
+        return value
+
+
+class SkippedCandidate(BaseModel):
+    """Safe, PII-free summary for a candidate skipped during matching."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    resume_id: str
+    error_code: str
+    reason: str
+
+
+class MatchJobDescriptionResponse(BaseModel):
+    """Ranked, explainable resume-JD matching response (no raw text, PII, or paths)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    success: bool = True
+    job_description_id: str
+    result_count: int = Field(..., ge=0)
+    retrieval_query_source: Literal["structured_jd"] = "structured_jd"
+    total_candidates_retrieved: int = Field(..., ge=0)
+    results: list[CandidateMatchScore] = Field(default_factory=list)
+    skipped_candidates: list[SkippedCandidate] = Field(default_factory=list)
+    scoring_note: str = Field(
+        default=(
+            "Deterministic job-match scores intended for human decision support only; "
+            "they are not probabilities of hiring or interview success."
         )
     )

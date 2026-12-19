@@ -339,3 +339,50 @@ def test_record_journal_op_rejects_mismatched_immutable_metadata(
     assert exc_info.value.code == "journal_op_mismatch"
     after = store.get_journal_ops(document_id="doc-1")[0]
     assert after == original
+
+
+def test_search_multi_document_ids_in_filter_dedup_conflict_and_empty(
+    tmp_path: Path,
+) -> None:
+    """BM25Store filters by parameterized IN (?, ...) alongside document_type and section."""
+    store = _bm25_for(tmp_path)
+    id_a = str(uuid.uuid4())
+    id_b = str(uuid.uuid4())
+    id_c = str(uuid.uuid4())
+    jd_id = str(uuid.uuid4())
+
+    store.upsert_chunks(
+        [
+            _chunk(id_a, "resume", "skills", 0, "Python FastAPI PostgreSQL"),
+            _chunk(id_a, "resume", "education", 1, "Bachelor of Technology"),
+            _chunk(id_b, "resume", "skills", 0, "Python Docker Kubernetes"),
+            _chunk(id_c, "resume", "skills", 0, "Python FastAPI PostgreSQL"),
+            _chunk(jd_id, "job_description", "skills", 0, "Python FastAPI PostgreSQL"),
+        ]
+    )
+
+    hits = store.search(
+        "Python FastAPI",
+        top_k=10,
+        document_type="resume",
+        document_ids=[id_a, id_b, id_a],
+        section="skills",
+    )
+    assert {h.document_id for h in hits} == {id_a, id_b}
+    assert all(h.document_type == "resume" and h.section == "skills" for h in hits)
+
+    single_hits = store.search(
+        "Python",
+        top_k=10,
+        document_type="resume",
+        document_ids=[id_b, id_b],
+    )
+    assert len(single_hits) == 1
+    assert single_hits[0].document_id == id_b
+
+    assert store.search("Python", top_k=5, document_ids=[]) == []
+
+    with pytest.raises(AppException) as exc_info:
+        store.search("Python", top_k=5, document_id=id_a, document_ids=[id_b])
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "conflicting_document_filters"

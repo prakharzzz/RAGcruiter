@@ -130,3 +130,56 @@ def test_dimension_mismatch_rejected(tmp_path: Path) -> None:
 
     assert exc_info.value.status_code == 502
     assert store.count() == 0
+
+
+def test_query_multi_document_ids_in_filter_dedup_conflict_and_empty(
+    tmp_path: Path,
+) -> None:
+    """ChromaDB $in filter combines cleanly with document_type and section."""
+    store = _store_for(tmp_path, dimensions=32)
+    embedder = FakeEmbeddingProvider(dimensions=32)
+    id_a = str(uuid.uuid4())
+    id_b = str(uuid.uuid4())
+    id_c = str(uuid.uuid4())
+    jd_id = str(uuid.uuid4())
+
+    chunks = [
+        _chunk(id_a, "resume", "skills", 0, "Python FastAPI PostgreSQL"),
+        _chunk(id_a, "resume", "education", 1, "B.Tech Computer Science"),
+        _chunk(id_b, "resume", "skills", 0, "Python Docker Kubernetes"),
+        _chunk(id_c, "resume", "skills", 0, "Python FastAPI PostgreSQL Docker"),
+        _chunk(jd_id, "job_description", "skills", 0, "Python FastAPI PostgreSQL"),
+    ]
+    store.upsert_chunks(chunks, embedder.embed_documents([c.text for c in chunks]))
+
+    q_vec = embedder.embed_query("Python FastAPI PostgreSQL")
+
+    # Multi-ID $in combined with document_type and section excludes id_c and jd_id.
+    hits = store.query(
+        q_vec,
+        top_k=10,
+        document_type="resume",
+        document_ids=[id_a, id_b, id_a],
+        section="skills",
+    )
+    assert {h.document_id for h in hits} == {id_a, id_b}
+    assert all(h.document_type == "resume" and h.section == "skills" for h in hits)
+
+    # Single-ID list (with duplicates) behaves as exact single-ID filter.
+    single_hits = store.query(
+        q_vec,
+        top_k=10,
+        document_type="resume",
+        document_ids=[id_b, id_b],
+    )
+    assert len(single_hits) == 1
+    assert single_hits[0].document_id == id_b
+
+    # Empty document_ids returns [] immediately.
+    assert store.query(q_vec, top_k=5, document_ids=[]) == []
+
+    # Conflicting document_id + document_ids raises HTTP 400.
+    with pytest.raises(AppException) as exc_info:
+        store.query(q_vec, top_k=5, document_id=id_a, document_ids=[id_b])
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "conflicting_document_filters"

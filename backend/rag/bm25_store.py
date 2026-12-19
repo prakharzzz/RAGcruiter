@@ -265,6 +265,7 @@ class BM25Store:
         top_k: int = 20,
         document_type: DocumentType | None = None,
         document_id: str | None = None,
+        document_ids: list[str] | None = None,
         section: str | None = None,
     ) -> list[BM25SearchResult]:
         """Run parameterized FTS5 BM25 search with deterministic ordering."""
@@ -274,6 +275,17 @@ class BM25Store:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 code="invalid_top_k",
             )
+        if document_id is not None and document_ids is not None:
+            raise AppException(
+                message="Specify either document_id or document_ids, not both.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="conflicting_document_filters",
+            )
+        unique_doc_ids = (
+            list(dict.fromkeys(document_ids)) if document_ids is not None else None
+        )
+        if unique_doc_ids is not None and not unique_doc_ids:
+            return []
         if not query_text or not query_text.strip():
             return []
 
@@ -289,6 +301,14 @@ class BM25Store:
         if document_id is not None:
             clauses.append("m.document_id = ?")
             params.append(document_id)
+        elif unique_doc_ids is not None:
+            if len(unique_doc_ids) == 1:
+                clauses.append("m.document_id = ?")
+                params.append(unique_doc_ids[0])
+            else:
+                placeholders = ", ".join("?" for _ in unique_doc_ids)
+                clauses.append(f"m.document_id IN ({placeholders})")
+                params.extend(unique_doc_ids)
         if section is not None:
             clauses.append("m.section = ?")
             params.append(section)

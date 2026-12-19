@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     hybrid_semantic_weight: float = 1.0
     hybrid_bm25_weight: float = 1.0
     hybrid_candidate_pool_size: int = 20
+    hybrid_selection_max_pool_size: int = 200
     max_evidence_per_candidate: int = 3
 
     @field_validator("max_upload_size_bytes")
@@ -140,7 +141,12 @@ class Settings(BaseSettings):
             )
         return self
 
-    @field_validator("rrf_k", "hybrid_candidate_pool_size", "max_evidence_per_candidate")
+    @field_validator(
+        "rrf_k",
+        "hybrid_candidate_pool_size",
+        "hybrid_selection_max_pool_size",
+        "max_evidence_per_candidate",
+    )
     @classmethod
     def validate_positive_hybrid_ints(cls, value: int) -> int:
         """Ensure hybrid retrieval integer parameters are positive."""
