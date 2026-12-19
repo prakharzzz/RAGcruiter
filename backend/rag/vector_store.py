@@ -9,7 +9,7 @@ from fastapi import status
 from backend.core.config import Settings, get_settings
 from backend.core.exceptions import AppException
 from backend.core.logging import get_logger
-from backend.models.rag import DocumentType, TextChunk, VectorSearchResult
+from backend.models.rag import ChunkMetadata, DocumentType, TextChunk, VectorSearchResult
 from backend.rag.embeddings import validate_embedding_vectors
 
 logger = get_logger(__name__)
@@ -63,6 +63,37 @@ class ChromaVectorStore:
         )
         result = self._collection.get(where=where, include=[])
         return list(result.get("ids") or [])
+
+    def get_chunks(
+        self,
+        document_id: str | None = None,
+        document_type: DocumentType | None = None,
+    ) -> list[TextChunk]:
+        """Retrieve stored TextChunks from ChromaDB for reconciliation."""
+        where = _build_where_filter(
+            document_type=document_type,
+            document_id=document_id,
+        )
+        raw = self._collection.get(where=where, include=["documents", "metadatas"])
+        ids = raw.get("ids") or []
+        documents = raw.get("documents") or []
+        metadatas = raw.get("metadatas") or []
+
+        chunks: list[TextChunk] = []
+        for chunk_id, doc_text, meta in zip(ids, documents, metadatas):
+            chunks.append(
+                TextChunk(
+                    chunk_id=str(chunk_id),
+                    text=str(doc_text),
+                    metadata=ChunkMetadata(
+                        document_id=str(meta["document_id"]),
+                        document_type=meta["document_type"],  # type: ignore[arg-type]
+                        section=str(meta["section"]),
+                        chunk_index=int(meta["chunk_index"]),
+                    ),
+                )
+            )
+        return chunks
 
     def upsert_chunks(
         self,

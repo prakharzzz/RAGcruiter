@@ -167,6 +167,7 @@ async def test_end_to_end_synthetic_resume_artifact_and_chromadb_privacy(
         upload_dir=str(tmp_path),
         chroma_persist_dir=str(tmp_path / "chroma"),
         chroma_collection_name="privacy_test",
+        bm25_persist_dir=str(tmp_path / "bm25"),
         embedding_dimensions=32,
     )
 

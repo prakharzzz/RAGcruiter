@@ -12,6 +12,8 @@ uploads/anonymized/*
 !uploads/anonymized/.gitkeep
 uploads/chroma/*
 !uploads/chroma/.gitkeep
+uploads/bm25/*
+!uploads/bm25/.gitkeep
 
 # Python
 __pycache__/

@@ -54,6 +54,7 @@ def _settings_for(tmp_path: Path, **overrides: object) -> Settings:
         "upload_dir": str(tmp_path),
         "chroma_persist_dir": str(tmp_path / "chroma"),
         "chroma_collection_name": "ragcruiter_test",
+        "bm25_persist_dir": str(tmp_path / "bm25"),
         "embedding_dimensions": 64,
         "chunk_size_chars": 1200,
         "chunk_overlap_chars": 180,

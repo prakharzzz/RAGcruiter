@@ -59,3 +59,30 @@ def test_dependency_override_in_app() -> None:
     assert health_res.status_code == 200
     assert health_res.json()["environment"] == "testing"
     assert health_res.json()["version"] == "9.9.9"
+
+
+@pytest.mark.parametrize(
+    "invalid_kwargs",
+    [
+        {"rrf_k": 0},
+        {"hybrid_semantic_weight": -0.1},
+        {"hybrid_bm25_weight": -1.0},
+        {"hybrid_semantic_weight": 0.0, "hybrid_bm25_weight": 0.0},
+        {"hybrid_semantic_weight": float("nan")},
+        {"hybrid_bm25_weight": float("inf")},
+        {"hybrid_candidate_pool_size": 0},
+        {"max_evidence_per_candidate": 0},
+    ],
+)
+def test_invalid_hybrid_settings_rejected(invalid_kwargs: dict[str, object]) -> None:
+    """Invalid hybrid retrieval settings fail Pydantic validation."""
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **invalid_kwargs)  # type: ignore[call-arg]
+
+
+def test_valid_single_retriever_weights_allowed() -> None:
+    """Allowing one zero weight is valid when the other weight is positive."""
+    sem_only = Settings(_env_file=None, hybrid_semantic_weight=1.0, hybrid_bm25_weight=0.0)  # type: ignore[call-arg]
+    assert sem_only.hybrid_semantic_weight == 1.0
+    bm25_only = Settings(_env_file=None, hybrid_semantic_weight=0.0, hybrid_bm25_weight=1.0)  # type: ignore[call-arg]
+    assert bm25_only.hybrid_bm25_weight == 1.0

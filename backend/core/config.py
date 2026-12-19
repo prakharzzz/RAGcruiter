@@ -1,6 +1,7 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
+import math
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -60,6 +61,15 @@ class Settings(BaseSettings):
     chunk_overlap_chars: int = 180
     chroma_persist_dir: str = "uploads/chroma"
     chroma_collection_name: str = "ragcruiter_documents"
+
+    # BM25 (SQLite FTS5) & Hybrid Retrieval
+    bm25_persist_dir: str = "uploads/bm25"
+    bm25_db_filename: str = "ragcruiter_bm25.sqlite3"
+    rrf_k: int = 60
+    hybrid_semantic_weight: float = 1.0
+    hybrid_bm25_weight: float = 1.0
+    hybrid_candidate_pool_size: int = 20
+    max_evidence_per_candidate: int = 3
 
     @field_validator("max_upload_size_bytes")
     @classmethod
@@ -126,6 +136,31 @@ class Settings(BaseSettings):
         if self.chunk_overlap_chars >= self.chunk_size_chars:
             raise ValueError(
                 "chunk_overlap_chars must be strictly less than chunk_size_chars."
+            )
+        return self
+
+    @field_validator("rrf_k", "hybrid_candidate_pool_size", "max_evidence_per_candidate")
+    @classmethod
+    def validate_positive_hybrid_ints(cls, value: int) -> int:
+        """Ensure hybrid retrieval integer parameters are positive."""
+        if value <= 0:
+            raise ValueError("Hybrid retrieval integer settings must be greater than zero.")
+        return value
+
+    @field_validator("hybrid_semantic_weight", "hybrid_bm25_weight")
+    @classmethod
+    def validate_non_negative_weights(cls, value: float) -> float:
+        """Ensure hybrid fusion weights are finite and non-negative."""
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError("Hybrid retrieval weights must be finite and >= 0.0.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_at_least_one_positive_weight(self) -> "Settings":
+        """Ensure at least one hybrid retrieval weight is strictly greater than zero."""
+        if self.hybrid_semantic_weight <= 0.0 and self.hybrid_bm25_weight <= 0.0:
+            raise ValueError(
+                "At least one of hybrid_semantic_weight or hybrid_bm25_weight must be > 0."
             )
         return self
 
