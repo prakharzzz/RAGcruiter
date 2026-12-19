@@ -291,10 +291,113 @@ def _reconcile_single_document_locked(
 
     doc_ops = b_store.get_journal_ops(document_id=doc_id, document_type=doc_type)
 
+    rollback_pending_ops = [
+        op for op in doc_ops if str(op["state"]) == "rollback_pending"
+    ]
+    if rollback_pending_ops:
+        # Deletion-only recovery takes precedence over ordinary journal ops and drift repair.
+        chroma_ok = False
+        bm25_ok = False
+        try:
+            obsolete_chunks_cleaned += v_store.delete_document_chunks(
+                document_id=doc_id,
+                document_type=doc_type,
+            )
+            chroma_ok = True
+        except Exception as exc:
+            logger.warning(
+                "Rollback recovery ChromaDB cleanup failed: document_id=%s error=%s",
+                doc_id,
+                type(exc).__name__,
+            )
+        try:
+            obsolete_chunks_cleaned += b_store.delete_document_chunks(
+                document_id=doc_id,
+                document_type=doc_type,
+            )
+            bm25_ok = True
+        except Exception as exc:
+            logger.warning(
+                "Rollback recovery BM25 cleanup failed: document_id=%s error=%s",
+                doc_id,
+                type(exc).__name__,
+            )
+
+        if chroma_ok and bm25_ok:
+            all_rolled_back = True
+            for op in rollback_pending_ops:
+                op_id = str(op["op_id"])
+                try:
+                    target_ids = list(json.loads(str(op["target_chunk_ids_json"])))
+                    obsolete_ids = list(json.loads(str(op["obsolete_chunk_ids_json"])))
+                    b_store.record_journal_op(
+                        op_id=op_id,
+                        document_id=doc_id,
+                        document_type=doc_type,
+                        state="rolled_back",
+                        target_chunk_ids=target_ids,
+                        obsolete_chunk_ids=obsolete_ids,
+                    )
+                    incomplete_ops_resolved += 1
+                except Exception as exc:
+                    all_rolled_back = False
+                    incomplete_ops_failed += 1
+                    logger.error(
+                        "Failed to mark rollback_pending op rolled_back: op_id=%s document_id=%s error=%s",
+                        op_id,
+                        doc_id,
+                        type(exc).__name__,
+                    )
+
+            if all_rolled_back:
+                # Supersede any other non-terminal ops belonging to the rolled-back document
+                # so subsequent reconcile_indexes() passes cannot replay them or fail forever.
+                # Genuinely successful ('completed') historical ops are strictly preserved.
+                for op in doc_ops:
+                    if str(op["state"]) in {
+                        "completed",
+                        "superseded",
+                        "rolled_back",
+                        "rollback_pending",
+                    }:
+                        continue
+                    op_id = str(op["op_id"])
+                    try:
+                        target_ids = list(json.loads(str(op["target_chunk_ids_json"])))
+                        obsolete_ids = list(json.loads(str(op["obsolete_chunk_ids_json"])))
+                        b_store.record_journal_op(
+                            op_id=op_id,
+                            document_id=doc_id,
+                            document_type=doc_type,
+                            state="superseded",
+                            target_chunk_ids=target_ids,
+                            obsolete_chunk_ids=obsolete_ids,
+                        )
+                        superseded_ops_marked += 1
+                    except Exception as exc:
+                        incomplete_ops_failed += 1
+                        logger.error(
+                            "Failed to supersede stale op after rollback: op_id=%s document_id=%s error=%s",
+                            op_id,
+                            doc_id,
+                            type(exc).__name__,
+                        )
+        else:
+            incomplete_ops_failed += len(rollback_pending_ops)
+
+        return {
+            "bm25_repaired": bm25_repaired,
+            "bm25_orphans_removed": bm25_orphans_removed,
+            "obsolete_chunks_cleaned": obsolete_chunks_cleaned,
+            "incomplete_ops_resolved": incomplete_ops_resolved,
+            "superseded_ops_marked": superseded_ops_marked,
+            "incomplete_ops_failed": incomplete_ops_failed,
+        }
+
     # 1. Process incomplete journal operations in immutable seq order.
     for idx, op in enumerate(doc_ops):
         state = str(op["state"])
-        if state in {"completed", "superseded"}:
+        if state in {"completed", "superseded", "rolled_back"}:
             continue
 
         op_id = str(op["op_id"])
@@ -315,7 +418,13 @@ def _reconcile_single_document_locked(
 
         if any(
             str(n["state"])
-            in {"completed", "bm25_upserted", "chroma_upserted", "failed_cleanup"}
+            in {
+                "completed",
+                "rolled_back",
+                "bm25_upserted",
+                "chroma_upserted",
+                "failed_cleanup",
+            }
             for n in newer_ops
         ):
             b_store.record_journal_op(
@@ -418,7 +527,7 @@ def _reconcile_single_document_locked(
     # target IDs protected by any remaining unresolved journal operations.
     protected_from_drift: set[str] = set()
     for unresolved in b_store.get_journal_ops(document_id=doc_id, document_type=doc_type):
-        if str(unresolved["state"]) in {"completed", "superseded"}:
+        if str(unresolved["state"]) in {"completed", "superseded", "rolled_back"}:
             continue
         try:
             protected_from_drift.update(
@@ -568,3 +677,75 @@ def index_job_description(
         vector_store=v_store,
         bm25_store=b_store,
     )
+
+
+def rollback_indexed_document(
+    document_id: str,
+    document_type: DocumentType,
+    settings: Settings | None = None,
+    vector_store: ChromaVectorStore | None = None,
+    bm25_store: BM25Store | None = None,
+) -> None:
+    """Remove partial chunks from both stores and record rolled_back or rollback_pending."""
+    resolved_settings = settings or get_settings()
+    v_store = vector_store or ChromaVectorStore(settings=resolved_settings)
+    b_store = bm25_store or BM25Store(settings=resolved_settings)
+
+    with _document_lock(document_type, document_id):
+        chroma_ok = False
+        bm25_ok = False
+
+        try:
+            v_store.delete_document_chunks(
+                document_id=document_id,
+                document_type=document_type,
+            )
+            chroma_ok = True
+        except Exception as exc:
+            logger.warning(
+                "Failed to clean up ChromaDB chunks during rollback document_id=%s error_type=%s",
+                document_id,
+                type(exc).__name__,
+            )
+
+        try:
+            b_store.delete_document_chunks(
+                document_id=document_id,
+                document_type=document_type,
+            )
+            bm25_ok = True
+        except Exception as exc:
+            logger.warning(
+                "Failed to clean up BM25 chunks during rollback document_id=%s error_type=%s",
+                document_id,
+                type(exc).__name__,
+            )
+
+        target_state = "rolled_back" if (chroma_ok and bm25_ok) else "rollback_pending"
+
+        for op in b_store.get_journal_ops(
+            document_id=document_id,
+            document_type=document_type,
+        ):
+            state = str(op["state"])
+            if state in {"completed", "superseded", "rolled_back"}:
+                continue
+            try:
+                target_ids = list(json.loads(str(op["target_chunk_ids_json"])))
+                obsolete_ids = list(json.loads(str(op["obsolete_chunk_ids_json"])))
+                b_store.record_journal_op(
+                    op_id=str(op["op_id"]),
+                    document_id=document_id,
+                    document_type=document_type,
+                    state=target_state,
+                    target_chunk_ids=target_ids,
+                    obsolete_chunk_ids=obsolete_ids,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to update journal op state=%s op_id=%s document_id=%s error_type=%s",
+                    target_state,
+                    op.get("op_id"),
+                    document_id,
+                    type(exc).__name__,
+                )

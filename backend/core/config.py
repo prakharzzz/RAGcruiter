@@ -26,6 +26,7 @@ class Settings(BaseSettings):
 
     upload_dir: str = "uploads"
     max_upload_size_bytes: int = 5 * 1024 * 1024  # 5 MB
+    jd_redact_contact_pii: bool = True
 
     # PII detection & anonymization (local Presidio + spaCy)
     pii_spacy_model: str = "en_core_web_sm"

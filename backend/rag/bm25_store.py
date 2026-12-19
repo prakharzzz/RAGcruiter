@@ -341,7 +341,6 @@ class BM25Store:
         now_iso = datetime.now(timezone.utc).isoformat()
         target_json = json.dumps(sorted(set(target_chunk_ids)))
         obsolete_json = json.dumps(sorted(set(obsolete_chunk_ids)))
-
         with closing(self._connect()) as conn:
             with conn:
                 existing = conn.execute(
@@ -428,7 +427,7 @@ class BM25Store:
         return [dict(row) for row in rows]
 
     def get_incomplete_journal_ops(self) -> list[dict[str, object]]:
-        """Return journal operations not in a terminal ('completed', 'superseded') state."""
+        """Return journal operations eligible for recovery (excludes 'completed', 'superseded', 'rolled_back')."""
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
@@ -436,7 +435,7 @@ class BM25Store:
                        target_chunk_ids_json, obsolete_chunk_ids_json,
                        created_at, updated_at
                 FROM index_journal
-                WHERE state NOT IN ('completed', 'superseded')
+                WHERE state NOT IN ('completed', 'superseded', 'rolled_back')
                 ORDER BY seq ASC
                 """
             ).fetchall()
